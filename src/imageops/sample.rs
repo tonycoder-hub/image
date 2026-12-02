@@ -713,7 +713,13 @@ where
             }
         }
 
-        ((right - left) as u64 / STEP_SIZE as u64) * ((top - bottom) as u64 / STEP_SIZE as u64)
+        // `step_by` also visits the partial block on the trailing edge, so the
+        // number of averages in `sum` is ceil(span / STEP_SIZE) on each axis.
+        // Floor division drops those blocks. A side shorter than STEP_SIZE
+        // floors to zero, and the average below then divides by zero.
+        let x_blocks = (right - left).div_ceil(STEP_SIZE) as u64;
+        let y_blocks = (top - bottom).div_ceil(STEP_SIZE) as u64;
+        x_blocks * y_blocks
     } else {
         // standard case where all pixels are summed directly
         for y in bottom..top {
@@ -1931,6 +1937,29 @@ mod tests {
         assert!(result.into_raw().into_iter().all(|c| c == 0));
         let result = resize(&empty, 256, 256, FilterType::Lanczos3);
         assert!(result.into_raw().into_iter().all(|c| c == 0));
+    }
+
+    #[test]
+    fn thumbnail_partial_blocks_preserve_uniform_color() {
+        // Blocks larger than 256×256 are averaged as 256px sub-blocks, including the
+        // partial block on a trailing edge. These sizes are not multiples of 256.
+        // 600×600 → 2×2 used to come out white. 200×400 → 1×1 used to divide by zero,
+        // because a side shorter than 256 floored to no blocks. 512×512 is an exact
+        // multiple and was already correct.
+        let cases = [
+            (200, 400, 1, 1, 40u8),
+            (600, 600, 2, 2, 100),
+            (512, 512, 1, 1, 80),
+        ];
+        for (w, h, nw, nh, value) in cases {
+            let src = ImageBuffer::from_pixel(w, h, crate::Luma([value]));
+            let out = super::thumbnail(&src, nw, nh);
+            assert!(
+                out.pixels().iter().all(|p| *p == crate::Luma([value])),
+                "{w}x{h} -> {nw}x{nh} produced {:?}",
+                out.get_pixel(0, 0)
+            );
+        }
     }
 
     #[test]
